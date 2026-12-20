@@ -20,7 +20,7 @@ const bodySchema = z.object({
     .optional(),
 });
 
-function getProvider() {
+function getProvider(): "gemini" | "openai" | null {
   const preferred = process.env.AI_PROVIDER?.toLowerCase();
   if (preferred === "openai" && process.env.OPENAI_API_KEY) return "openai";
   if (preferred === "gemini" && process.env.GEMINI_API_KEY) return "gemini";
@@ -39,20 +39,18 @@ export async function POST(req: NextRequest) {
 
     const { notes, message, history = [] } = parsed.data;
 
-    if (process.env.NEXT_PUBLIC_DEMO_MODE === "true") {
+    const forceDemo =
+      process.env.NEXT_PUBLIC_DEMO_MODE === "true" || !getProvider();
+
+    if (forceDemo) {
       return NextResponse.json({
         reply:
-          "(Demo tutor) Based on your notes: focus on the core definitions first, then connect them with one concrete example. Ask a follow-up if you want a quiz-style check.",
+          "(Demo tutor) Based on your notes: focus on the core definitions first, then connect them with one concrete example. Ask a follow-up if you want a quiz-style check. Add GEMINI_API_KEY or OPENAI_API_KEY for the full AI tutor.",
+        _demo: true,
       });
     }
 
-    const provider = getProvider();
-    if (!provider) {
-      return NextResponse.json(
-        { error: "No AI API key configured" },
-        { status: 500 }
-      );
-    }
+    const provider = getProvider()!;
 
     const system = `You are NoteForge Tutor — a patient, accurate study coach.
 Answer using the student's notes as primary context. Be concise, structured, and encouraging.
@@ -61,8 +59,9 @@ Notes:\n${notes.slice(0, 40_000)}`;
 
     if (provider === "gemini") {
       const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY!);
+      const modelName = process.env.GEMINI_MODEL || "gemini-2.0-flash";
       const model = genAI.getGenerativeModel({
-        model: "gemini-1.5-flash",
+        model: modelName,
         systemInstruction: system,
       });
       const transcript = [
@@ -75,7 +74,7 @@ Notes:\n${notes.slice(0, 40_000)}`;
 
     const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
     const completion = await openai.chat.completions.create({
-      model: "gpt-4o-mini",
+      model: process.env.OPENAI_MODEL || "gpt-4o-mini",
       messages: [
         { role: "system", content: system },
         ...history.map((h) => ({
@@ -92,6 +91,12 @@ Notes:\n${notes.slice(0, 40_000)}`;
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : "Tutor failed";
     console.error("[tutor]", message);
-    return NextResponse.json({ error: message }, { status: 500 });
+    // Soft fallback so the chat never completely breaks
+    return NextResponse.json({
+      reply:
+        "Tutor is temporarily unavailable. Try again in a moment, or enable demo mode / add an API key.",
+      _demo: true,
+      error: message,
+    });
   }
 }
