@@ -8,7 +8,7 @@ import {
   generateStudyPlan,
   hasAIKey,
 } from "@/lib/ai";
-import { generateBodySchema } from "@/lib/schemas";
+import { generateBodySchema, formatZodError } from "@/lib/schemas";
 import { getDemoResult } from "@/lib/demo-data";
 
 export const runtime = "nodejs";
@@ -21,7 +21,7 @@ export async function POST(req: NextRequest) {
 
     if (!parsed.success) {
       return NextResponse.json(
-        { error: parsed.error.flatten().formErrors.join(", ") || "Invalid body" },
+        { error: formatZodError(parsed.error) },
         { status: 400 }
       );
     }
@@ -74,7 +74,6 @@ export async function POST(req: NextRequest) {
           return NextResponse.json({ error: "Unknown mode" }, { status: 400 });
       }
     } catch (aiErr: unknown) {
-      // Graceful degradation: if AI blows up, still give the user something useful
       console.error("[NoteForge AI fallback]", aiErr);
       return NextResponse.json({
         ...getDemoResult(mode, term),
