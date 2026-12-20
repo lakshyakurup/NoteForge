@@ -46,32 +46,50 @@ export type StudyPlanResult = {
 
 const systemPrompt = `You are NoteForge, an expert AI tutor.
 You turn raw study notes into clear, accurate learning materials.
-Always respond with valid JSON only. No markdown fences.`;
+Always respond with valid JSON only. No markdown fences. No extra commentary.`;
 
-function getProvider() {
+export function hasAIKey(): boolean {
+  return Boolean(process.env.GEMINI_API_KEY || process.env.OPENAI_API_KEY);
+}
+
+function getProvider(): "gemini" | "openai" | null {
   const preferred = process.env.AI_PROVIDER?.toLowerCase();
   if (preferred === "openai" && process.env.OPENAI_API_KEY) return "openai";
   if (preferred === "gemini" && process.env.GEMINI_API_KEY) return "gemini";
   if (process.env.GEMINI_API_KEY) return "gemini";
   if (process.env.OPENAI_API_KEY) return "openai";
-  throw new Error("No AI API key found. Set GEMINI_API_KEY or OPENAI_API_KEY.");
+  return null;
 }
 
 function cleanJson(raw: string): string {
   let text = raw.trim();
   if (text.startsWith("```")) {
-    text = text.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+    text = text.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "");
   }
+  // Extract first JSON object/array if model adds extra text
+  const firstBrace = text.indexOf("{");
+  const firstBracket = text.indexOf("[");
+  let start = -1;
+  if (firstBrace === -1) start = firstBracket;
+  else if (firstBracket === -1) start = firstBrace;
+  else start = Math.min(firstBrace, firstBracket);
+  if (start > 0) text = text.slice(start);
   return text.trim();
 }
 
 async function callAI(prompt: string): Promise<string> {
   const provider = getProvider();
+  if (!provider) {
+    throw new Error(
+      "No AI API key found. Set GEMINI_API_KEY or OPENAI_API_KEY, or enable NEXT_PUBLIC_DEMO_MODE=true."
+    );
+  }
 
   if (provider === "gemini") {
     const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY!);
+    const modelName = process.env.GEMINI_MODEL || "gemini-2.0-flash";
     const model = genAI.getGenerativeModel({
-      model: "gemini-1.5-flash",
+      model: modelName,
       systemInstruction: systemPrompt,
     });
     const result = await model.generateContent(prompt);
@@ -80,7 +98,7 @@ async function callAI(prompt: string): Promise<string> {
 
   const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
   const completion = await openai.chat.completions.create({
-    model: "gpt-4o-mini",
+    model: process.env.OPENAI_MODEL || "gpt-4o-mini",
     messages: [
       { role: "system", content: systemPrompt },
       { role: "user", content: prompt },
