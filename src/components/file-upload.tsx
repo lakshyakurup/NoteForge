@@ -8,14 +8,19 @@ type Props = {
   onTextExtracted: (text: string, filename: string) => void;
 };
 
+const MAX_PDF_PAGES = 40;
+const MAX_CHARS = 60_000;
+
 export function FileUpload({ onTextExtracted }: Props) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [loading, setLoading] = useState(false);
   const [filename, setFilename] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [info, setInfo] = useState<string | null>(null);
 
   async function handleFile(file: File) {
     setError(null);
+    setInfo(null);
     setLoading(true);
     setFilename(file.name);
 
@@ -23,31 +28,75 @@ export function FileUpload({ onTextExtracted }: Props) {
       const ext = file.name.split(".").pop()?.toLowerCase();
 
       if (ext === "txt" || ext === "md" || ext === "markdown") {
-        const text = await file.text();
-        onTextExtracted(text, file.name);
+        let text = await file.text();
+        if (text.length > MAX_CHARS) {
+          text = text.slice(0, MAX_CHARS);
+          setInfo(`Trimmed to first ${MAX_CHARS.toLocaleString()} characters (whole file was larger).`);
+        }
+        if (!text.trim()) throw new Error("File is empty.");
+        onTextExtracted(text.trim(), file.name);
       } else if (ext === "pdf") {
-        // Dynamic import pdfjs to keep bundle lean
         const pdfjs = await import("pdfjs-dist");
-        // Use CDN worker for simplicity in browser
         pdfjs.GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjs.version}/pdf.worker.min.mjs`;
 
         const arrayBuffer = await file.arrayBuffer();
         const pdf = await pdfjs.getDocument({ data: arrayBuffer }).promise;
 
+        const pagesToRead = Math.min(pdf.numPages, MAX_PDF_PAGES);
         let fullText = "";
-        for (let i = 1; i <= pdf.numPages; i++) {
+
+        for (let i = 1; i <= pagesToRead; i++) {
           const page = await pdf.getPage(i);
           const content = await page.getTextContent();
-          const pageText = content.items
-            .map((item: any) => ("str" in item ? item.str : ""))
-            .join(" ");
-          fullText += pageText + "\n\n";
+          // Preserve reading order better: group by approximate Y position
+          const items = content.items
+            .filter((item: any) => "str" in item && item.str)
+            .map((item: any) => ({
+              str: item.str as string,
+              y: item.transform ? item.transform[5] : 0,
+              x: item.transform ? item.transform[4] : 0,
+            }));
+
+          // Sort top-to-bottom, then left-to-right
+          items.sort((a, b) => {
+            const dy = b.y - a.y;
+            if (Math.abs(dy) > 4) return dy;
+            return a.x - b.x;
+          });
+
+          let pageText = "";
+          let lastY: number | null = null;
+          for (const it of items) {
+            if (lastY !== null && Math.abs(lastY - it.y) > 6) {
+              pageText += "\n";
+            } else if (pageText && !pageText.endsWith(" ") && !pageText.endsWith("\n")) {
+              pageText += " ";
+            }
+            pageText += it.str;
+            lastY = it.y;
+          }
+
+          fullText += pageText.trim() + "\n\n";
+
+          if (fullText.length >= MAX_CHARS) break;
         }
 
-        if (!fullText.trim()) {
-          throw new Error("Could not extract text from this PDF (it may be scanned/image-only).");
+        fullText = fullText.trim();
+
+        if (!fullText) {
+          throw new Error(
+            "Could not extract text from this PDF. It may be scanned/image-only — try a text-based PDF or paste notes."
+          );
         }
-        onTextExtracted(fullText.trim(), file.name);
+
+        if (pdf.numPages > MAX_PDF_PAGES || fullText.length >= MAX_CHARS) {
+          fullText = fullText.slice(0, MAX_CHARS);
+          setInfo(
+            `Textbook detected (${pdf.numPages} pages). Loaded first ~${pagesToRead} pages / ${MAX_CHARS.toLocaleString()} chars. Paste a specific chapter for better results.`
+          );
+        }
+
+        onTextExtracted(fullText, file.name);
       } else {
         throw new Error("Supported formats: .txt, .md, .pdf");
       }
@@ -68,6 +117,7 @@ export function FileUpload({ onTextExtracted }: Props) {
   function clear() {
     setFilename(null);
     setError(null);
+    setInfo(null);
     if (inputRef.current) inputRef.current.value = "";
   }
 
@@ -94,28 +144,21 @@ export function FileUpload({ onTextExtracted }: Props) {
           ) : (
             <Upload className="h-4 w-4" />
           )}
-          Upload file
+          {loading ? "Reading PDF…" : "Upload file"}
         </Button>
-        <span className="text-xs text-muted-foreground">
-          .txt · .md · .pdf
-        </span>
+        <span className="text-xs text-muted-foreground">.txt · .md · .pdf</span>
         {filename && (
           <div className="flex items-center gap-1 text-xs bg-muted px-2 py-1 rounded-md">
             <FileText className="h-3 w-3" />
             <span className="max-w-[160px] truncate">{filename}</span>
-            <button
-              type="button"
-              onClick={clear}
-              className="ml-1 hover:text-destructive"
-            >
+            <button type="button" onClick={clear} className="ml-1 hover:text-destructive">
               <X className="h-3 w-3" />
             </button>
           </div>
         )}
       </div>
-      {error && (
-        <p className="text-xs text-destructive">{error}</p>
-      )}
+      {error && <p className="text-xs text-destructive">{error}</p>}
+      {info && <p className="text-xs text-amber-400/90">{info}</p>}
     </div>
   );
 }
